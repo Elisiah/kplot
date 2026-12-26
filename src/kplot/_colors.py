@@ -5,6 +5,8 @@ from typing import Callable
 import numpy as np
 from numpy.typing import ArrayLike
 
+from kplot._knum import KNum
+
 # Lightness: |f| -> s in [0, 1]
 # -----------------------------
 # The scaling is fixed (no parameters) so that plots of different functions are
@@ -137,8 +139,12 @@ def get_srgb1(
 ) -> np.ndarray:
     z = np.asarray(z)
 
-    angle = np.arctan2(z.imag, z.real)
-    absval = np.abs(z)
+    if z.dtype == KNum:
+        angle = np.vectorize(lambda k: k._t)(z) * (2/3)
+        absval = np.vectorize(lambda k: k._r)(z)
+    else:
+        angle = np.angle(z)
+        absval = np.abs(z)
     absval_scaled = scale_abs(absval) if abs_scaling is None else abs_scaling(absval)
 
     # We may have NaNs, so don't be too strict here.
@@ -152,7 +158,7 @@ def get_srgb1(
 
     hue = (
         angle
-        + np.interp(angle, _CORRECTION_T, _HUE_CORRECTION, period=2 * np.pi)
+        + np.interp(angle, _CORRECTION_T, _HUE_CORRECTION, period=3 * np.pi)
         + _HUE_OFFSET
     )
     # Map (r, angle) to a point in the color space; bicone mapping similar to what

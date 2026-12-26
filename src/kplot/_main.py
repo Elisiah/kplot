@@ -1,31 +1,34 @@
 from __future__ import annotations
 
-from typing import Callable
+from typing import Callable, Tuple
+from math import pi
 
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import cm, colors
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 
+from ._knum import KNum
 from ._colors import get_srgb1, scale_abs_inv, scale_log_abs
 from ._quantize import _check, quantize
 
 
-def _get_z_grid_for_image(
-    xspec: tuple[float, float, int], yspec: tuple[float, float, int]
+def _get_k_grid_for_image(
+    radius: float, steps: Tuple[int, int]
 ) -> np.ndarray:
-    xmin, xmax, nx = xspec
-    ymin, ymax, ny = yspec
-    assert xmin < xmax
-    assert ymin < ymax
+    radsteps, angsteps = steps
+    assert radius > 0
+    assert radsteps > 0
+    assert angsteps > 0
 
-    hx = (xmax - xmin) / nx
-    x = np.linspace(xmin + hx / 2, xmax - hx / 2, nx)
-    hy = (ymax - ymin) / ny
-    y = np.linspace(ymin + hy / 2, ymax - hy / 2, ny)
+    x = np.linspace(-radius, radius, radsteps)
+    y = np.linspace(radius, -radius, radsteps)
+    X, Y = np.meshgrid(x, y)
 
-    X = np.meshgrid(x, y)
-    return X[0] + 1j * X[1]
+    R = np.hypot(X, Y)
+    A = np.arctan2(Y, X) % (2 * np.pi) * (3/2)
+
+    return np.frompyfunc(KNum, 2, 1)(R, A)
 
 
 def _plot_colors(
@@ -38,6 +41,8 @@ def _plot_colors(
         saturation_adjustment=saturation_adjustment,
     )
 
+    print(rgb_vals)
+
     # set nan values to white
     assert rgb_vals.shape[-1] == 3
     is_nan = np.any(np.isnan(rgb_vals), axis=-1)
@@ -45,7 +50,7 @@ def _plot_colors(
 
     plt.imshow(
         rgb_vals,
-        extent=extent,
+        extent=(-extent, extent, -extent, extent),
         # Don't use "nearest" interpolation, it creates color blocking artifacts:
         # <https://github.com/matplotlib/matplotlib/issues/21499>
         # interpolation="nearest",
@@ -62,7 +67,7 @@ _COLORBAR_SAMPLES = 512
 def _add_colorbar_arg(cax, saturation_adjustment: float, num_arg_steps: int = 0):
     # arg colorbar
     # create new colormap
-    z = np.exp(1j * np.linspace(-np.pi, np.pi, _COLORBAR_SAMPLES))
+    z = np.frompyfunc(KNum, 2, 1)(np.ones(_COLORBAR_SAMPLES), np.linspace(0, 3*np.pi, _COLORBAR_SAMPLES))
     z = quantize(z[:, None], num_arg_steps=num_arg_steps)[:, 0]
     rgb_vals = get_srgb1(
         z,
@@ -72,15 +77,15 @@ def _add_colorbar_arg(cax, saturation_adjustment: float, num_arg_steps: int = 0)
     rgba_vals = np.pad(rgb_vals, ((0, 0), (0, 1)), constant_values=1.0)
     newcmp = colors.ListedColormap(rgba_vals)
     #
-    norm = colors.Normalize(vmin=-np.pi, vmax=np.pi)
+    norm = colors.Normalize(vmin=0, vmax=3*np.pi)
 
     cb1 = plt.colorbar(cm.ScalarMappable(norm=norm, cmap=newcmp), cax=cax)
 
     cb1.set_label("arg", rotation=0, ha="center", va="top")
     cb1.ax.yaxis.set_label_coords(0.5, -0.03)
-    cb1.set_ticks([-np.pi, -np.pi / 2, 0, +np.pi / 2, np.pi])
+    cb1.set_ticks([0, np.pi, 2*np.pi, 3*np.pi])
     cb1.set_ticklabels(
-        [r"$-\pi$", r"$-\dfrac{\pi}{2}$", "$0$", r"$\dfrac{\pi}{2}$", r"$\pi$"]
+        ["$0$", r"$\pi$", r"$2\pi$", r"$3\pi$"]
     )
 
 
@@ -134,7 +139,7 @@ class Plotter:
     """
 
     def __init__(self, x_range: _Range, y_range: _Range):
-        self.Z = _get_z_grid_for_image(x_range, y_range)
+        self.Z = _get_k_grid_for_image(x_range, y_range)
         self.extent = (x_range[0], x_range[1], y_range[0], y_range[1])
 
     def plot(
@@ -183,20 +188,21 @@ def _evaluate(f: Callable[[np.ndarray], np.ndarray], Z: np.ndarray) -> np.ndarra
 
 def plot(
     f: Callable[[np.ndarray], np.ndarray],
-    x_range: _Range,
-    y_range: _Range,
+    radius: float,
+    steps: Tuple[int, int],
     *,
     num_arg_steps: int = 0,
     abs_step_factor: float = 0,
     add_colorbars: bool | tuple[bool, bool] = True,
     colorbar_pad: tuple[float, float] = (0.2, 0.5),
-    add_axes_labels: bool = True,
+    add_axes_rays: bool = True,
     saturation_adjustment: float = 1.28,
 ):
     """Domain coloring plot of f: hue shows arg f, lightness shows |f|.
 
     f: Function to plot; gets a 1D array of complex values.
-    x_range, y_range: (min, max, number of pixels) of the real and imaginary part.
+    radius: Radius to evaluate around.
+    steps (int, int): Number of steps radially and angularly.
     num_arg_steps: Quantize the argument: number of hues per full turn, with edges at
         arg = k * 2 * pi / num_arg_steps. 0 (default): no quantization.
     abs_step_factor: Quantize the absolute value: a new lightness step each time |f|
@@ -204,19 +210,19 @@ def plot(
         no quantization.
     add_colorbars: Add the abs and arg colorbars; a bool or a pair (abs, arg).
     colorbar_pad: Padding of the abs and arg colorbars.
-    add_axes_labels: Label the axes Re(z) and Im(z).
+    add_axes_rays: Add rays for e, p, and q.
     saturation_adjustment: Chroma of the colors; 0 gives a grey image.
     """
-    Z = _get_z_grid_for_image(x_range, y_range)
+    Z = _get_k_grid_for_image(radius, steps)
     return _plot(
         Z,
         _evaluate(f, Z),
-        (x_range[0], x_range[1], y_range[0], y_range[1]),
+        radius,
         num_arg_steps=num_arg_steps,
         abs_step_factor=abs_step_factor,
         add_colorbars=add_colorbars,
         colorbar_pad=colorbar_pad,
-        add_axes_labels=add_axes_labels,
+        add_axes_rays=add_axes_rays,
         saturation_adjustment=saturation_adjustment,
     )
 
@@ -224,13 +230,13 @@ def plot(
 def _plot(
     Z: np.ndarray,
     fz: np.ndarray,
-    extent: tuple[float, float, float, float],
+    extent: float,
     *,
     num_arg_steps: int = 0,
     abs_step_factor: float = 0,
     add_colorbars: bool | tuple[bool, bool] = True,
     colorbar_pad: tuple[float, float] = (0.2, 0.5),
-    add_axes_labels: bool = True,
+    add_axes_rays: bool = True,
     saturation_adjustment: float = 1.28,
 ):
     assert Z.shape == fz.shape
@@ -242,21 +248,11 @@ def _plot(
         saturation_adjustment=saturation_adjustment,
     )
 
-    if add_axes_labels:
-        plt.xlabel("Re(z)")
-        # ylabel off-center, <https://github.com/matplotlib/matplotlib/issues/21467>
-        plt.ylabel(
-            "Im(z)",
-            rotation="horizontal",
-            loc="center",
-            verticalalignment="center",
-            labelpad=10,
-        )
-
     if isinstance(add_colorbars, bool):
         add_colorbars = (add_colorbars, add_colorbars)
 
-    divider = make_axes_locatable(plt.gca())
+    ax = plt.gca()
+    divider = make_axes_locatable(ax)
 
     if add_colorbars[0]:
         cax = divider.append_axes("right", size="5%", pad=colorbar_pad[0])
@@ -267,4 +263,17 @@ def _plot(
         pad = colorbar_pad[1] if add_colorbars[0] else colorbar_pad[0]
         cax = divider.append_axes("right", size="5%", pad=pad)
         _add_colorbar_arg(cax, saturation_adjustment, num_arg_steps)
+
+    if add_axes_rays:
+        for theta in (0, 2 * np.pi / 3, 4 * np.pi / 3):
+            line_len = (extent / np.cos(np.pi / 6)) if theta != 0 else extent
+            ax.plot(
+                [0, line_len * np.cos(theta)],
+                [0, line_len * np.sin(theta)],
+                color="grey",
+                alpha=0.45,  
+                linewidth=1,
+                zorder=10,   
+            )
+    
     return plt

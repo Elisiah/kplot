@@ -22,6 +22,8 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import ArrayLike
 
+from kplot._knum import KNum
+
 # Quantization is fully applied where a step is wider than 1 / _FADE[0] pixels and
 # fully off where it is narrower than 1 / _FADE[1] pixels.
 _FADE = (0.15, 0.45)
@@ -87,8 +89,8 @@ def quantize(
         return fz
 
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-        absval = np.abs(fz)
-        angle = np.angle(fz)
+        angle = np.vectorize(lambda k: k._t)(fz)
+        absval = np.vectorize(lambda k: k._r)(fz)
 
         if abs_step_factor:
             u = np.log(absval) / np.log(abs_step_factor)
@@ -104,7 +106,7 @@ def quantize(
             )
             angle = _soft_stair(v, dv) / scale
 
-        out = absval * np.exp(1j * angle)
+        out = KNum(absval, angle)
 
     # keep exact zeros, infinities, nans as they are
     return np.where(np.isfinite(out), out, fz)
