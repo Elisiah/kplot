@@ -52,7 +52,7 @@ def _plot_colors(
         # Don't use "nearest" interpolation, it creates color blocking artifacts:
         # <https://github.com/matplotlib/matplotlib/issues/21499>
         # interpolation="nearest",
-        origin="lower",
+        origin="upper",
         aspect="equal",
     )
 
@@ -92,7 +92,7 @@ def _add_colorbar_abs(cax, abs_step_factor: float = 0):
     s = np.linspace(0.0, 1.0, _COLORBAR_SAMPLES)
     r = scale_abs_inv(s)
     r = np.real(quantize(r[:, None].astype(complex), abs_step_factor=abs_step_factor))
-    greys = get_srgb1(r[:, 0], saturation_adjustment=0.0)
+    greys = get_srgb1(r[:, 0], saturation_adjustment=0.0, is_knum=False)
     greys = np.pad(greys, ((0, 0), (0, 1)), constant_values=1.0)
     norm = colors.Normalize(vmin=0, vmax=1)
     cb0 = plt.colorbar(
