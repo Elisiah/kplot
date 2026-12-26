@@ -24,7 +24,7 @@ class KNum:
     if type(other) == int or type(other) == float:
       return KNum(self._r * other, self._t)
     if type(other) == KNum:
-      return KNum(self._r * other._r, self._t * other._t)
+      return KNum(self._r * other._r, self._t + other._t)
     return NotImplemented
 
   def __pow__(self, other) -> Self:
