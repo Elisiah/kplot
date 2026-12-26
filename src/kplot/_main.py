@@ -127,56 +127,6 @@ def _power_label(base: float, k: int) -> str:
     return f"${base:g}$" if k > 0 else f"$\\frac{{1}}{{{base:g}}}$"
 
 
-_Range = tuple[float, float, int]
-
-
-class Plotter:
-    """Plot several (precomputed) functions on the same grid, e.g., for animations.
-
-    The grid points are available as Plotter.Z.
-    """
-
-    def __init__(self, x_range: _Range, y_range: _Range):
-        self.Z = _get_k_grid_for_image(x_range, y_range)
-        self.extent = (x_range[0], x_range[1], y_range[0], y_range[1])
-
-    def plot(
-        self,
-        fz: np.ndarray,
-        *,
-        num_arg_steps: int = 0,
-        abs_step_factor: float = 0,
-        add_colorbars: bool | tuple[bool, bool] = True,
-        colorbar_pad: tuple[float, float] = (0.2, 0.5),
-        add_axes_labels: bool = True,
-        saturation_adjustment: float = 1.28,
-    ):
-        """Plot the function values fz at the points self.Z.
-
-        fz: Function values, same shape as self.Z (or broadcastable to it).
-        num_arg_steps: Quantize the argument: number of hues per full turn, with edges at
-            arg = k * 2 * pi / num_arg_steps. 0 (default): no quantization.
-        abs_step_factor: Quantize the absolute value: a new lightness step each time |f|
-            grows by this factor, i.e., edges at |f| = abs_step_factor**k. 0 (default):
-            no quantization.
-        add_colorbars: Add the abs and arg colorbars; a bool or a pair (abs, arg).
-        colorbar_pad: Padding of the abs and arg colorbars.
-        add_axes_labels: Label the axes Re(z) and Im(z).
-        saturation_adjustment: Chroma of the colors; 0 gives a grey image.
-        """
-        return _plot(
-            self.Z,
-            np.broadcast_to(np.asarray(fz), self.Z.shape),
-            self.extent,
-            num_arg_steps=num_arg_steps,
-            abs_step_factor=abs_step_factor,
-            add_colorbars=add_colorbars,
-            colorbar_pad=colorbar_pad,
-            add_axes_labels=add_axes_labels,
-            saturation_adjustment=saturation_adjustment,
-        )
-
-
 def _evaluate(f: Callable[[np.ndarray], np.ndarray], Z: np.ndarray) -> np.ndarray:
     # always pass a flat vector, makes it easier for f(); broadcast so that functions
     # returning a scalar (constants) work, too
