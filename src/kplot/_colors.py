@@ -159,7 +159,7 @@ def get_srgb1(
 
     hue = (
         angle
-        + np.interp(angle, _CORRECTION_T, _HUE_CORRECTION, period=3 * np.pi)
+        + np.interp(angle, _CORRECTION_T, _HUE_CORRECTION, period=2 * np.pi) #period is 2pi its already rescaled
         + _HUE_OFFSET
     )
     # Map (r, angle) to a point in the color space; bicone mapping similar to what
