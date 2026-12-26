@@ -21,3 +21,4 @@ def test_unit_relations():
 def test_distributive():
     a, x, y = KNum(2, 1), KNum(3, 0.5), KNum(1, 2)
     assert close(a * (x + y), a * x + a * y)
+    
