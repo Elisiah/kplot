@@ -12,7 +12,7 @@ max-complexity = 18
 
 [project]
 name = "cplot"
-version = "0.10.1"
+version = "0.10.8"
 authors = [{ name = "Nico Schlömer", email = "nico.schloemer@gmail.com" }]
 description = "Plot complex-valued functions"
 readme = "README.md"
@@ -21,7 +21,7 @@ classifiers = [
   "Development Status :: 4 - Beta",
   "Framework :: Matplotlib",
   "Intended Audience :: Science/Research",
-  "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+  "License :: OSI Approved :: MIT License",
   "Operating System :: OS Independent",
   "Programming Language :: Python",
   "Programming Language :: Python :: 3",

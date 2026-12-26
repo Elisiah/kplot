@@ -19,6 +19,7 @@ from scipy.special import (
     digamma,
     ellipj,
     erf,
+    eval_laguerre,
     exp1,
     expi,
     fresnel,
@@ -31,14 +32,17 @@ from scipy.special import (
     hyp2f1,
     iv,
     jn,
+    jv,
     kv,
     lambertw,
     loggamma,
     shichi,
     sici,
     wofz,
+    wrightomega,
     yv,
 )
+from scipy.special import zeta as _scipy_zeta
 
 import cplot
 
@@ -332,6 +336,100 @@ def modular_discriminant(q, num_terms: int = 150):
     return out
 
 
+def pearcey(x, y, num_nodes: int = 1000):
+    """
+    Pearcey integral Pe(x, y) = int exp(i (t^4 + x t^2 + y t)) dt for real x, y,
+    https://en.wikipedia.org/wiki/Pearcey_integral. Trapezoidal rule on the contour
+    t = s + i delta(s), delta = 0.6 tanh(phi'(s) / 6), on which the integrand stays
+    bounded by about 1 and decays like exp(-2.4 |s|^3).
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    s, ds = np.linspace(-4.5, 4.5, num_nodes, retstep=True)
+    out = np.empty(np.broadcast(x, y).shape, dtype=complex)
+    xf = np.broadcast_to(x, out.shape).ravel()
+    yf = np.broadcast_to(y, out.shape).ravel()
+    of = out.reshape(-1)
+    chunk = 4096
+    for k in range(0, of.size, chunk):
+        xx = xf[k : k + chunk, None]
+        yy = yf[k : k + chunk, None]
+        th = np.tanh((4 * s**3 + 2 * xx * s + yy) / 6)
+        t = s + 0.6j * th
+        dt = 1 + 0.1j * (12 * s**2 + 2 * xx) * (1 - th**2)
+        t2 = t * t
+        integrand = np.exp(1j * (t2 * t2 + xx * t2 + yy * t)) * dt
+        of[k : k + chunk] = ds * np.sum(integrand, axis=1)
+    return out
+
+
+def petersson_weighted(f_q, weight: float) -> Callable:
+    """
+    For a modular form F of the given weight for SL(2, Z), given as a function f_q of
+    the nome q = exp(2 pi i tau), return tau -> F(tau) * Im(tau)^(weight / 2). The
+    factor leaves the argument alone and makes the modulus SL(2, Z)-invariant (the
+    Petersson norm), so the plot shows the same lightness on every copy of the
+    fundamental domain. F is evaluated after moving tau into the fundamental domain,
+    using F(tau + 1) = F(tau), F(-1/tau) = tau^weight F(tau).
+    """
+
+    def fun(tau):
+        tau = np.asarray(tau, dtype=complex)
+        out = np.full(tau.shape, np.nan, dtype=complex)
+        ok = tau.imag > 0
+        t = tau[ok]
+        factor = np.ones_like(t)
+        with np.errstate(all="ignore"):
+            for _ in range(200):
+                t -= np.round(t.real)
+                flip = np.abs(t) < 1
+                if not flip.any():
+                    break
+                factor[flip] *= t[flip] ** (-weight)
+                t[flip] = -1 / t[flip]
+            else:
+                factor[np.abs(t) < 1] = np.nan
+            out[ok] = (
+                factor * f_q(np.exp(2j * np.pi * t)) * tau[ok].imag ** (weight / 2)
+            )
+        return out
+
+    return fun
+
+
+def eisenstein_g_q(k: int, num_terms: int = 10) -> Callable:
+    """
+    G_2k = 2 zeta(2k) (1 + 2 / zeta(1 - 2k) sum n^(2k-1) q^n / (1 - q^n)) as a
+    function of the nome q = exp(2 pi i tau)
+    """
+
+    def fun(q):
+        n = np.arange(1, num_terms + 1)[:, None]
+        s = (n ** (2 * k - 1) * q**n / (1 - q**n)).sum(axis=0)
+        return 2 * _scipy_zeta(2 * k) * (1 + 2 / _scipy_zeta(1 - 2 * k) * s)
+
+    return fun
+
+
+def discriminant_q(q, num_terms: int = 10):
+    # Delta / (2 pi)^12 = q prod (1 - q^n)^24, divided by its Petersson norm
+    n = np.arange(1, num_terms + 1)[:, None]
+    return q * np.prod((1 - q**n) ** 24, axis=0) / np.sqrt(1.035362056804321e-06)
+
+
+def on_nome_disk(fun_tau: Callable) -> Callable:
+    """q -> fun_tau(tau) with q = exp(2 pi i tau), inside the unit disk only."""
+
+    def fun(q):
+        q = np.asarray(q, dtype=complex)
+        out = np.full(q.shape, np.nan, dtype=complex)
+        inside = (np.abs(q) < 1) & (q != 0)
+        out[inside] = fun_tau(np.log(q[inside]) / (2j * np.pi))
+        return out
+
+    return fun
+
+
 def modular_lambda(tau):
     # https://en.wikipedia.org/wiki/Modular_lambda_function
     def fun(t):
@@ -375,7 +473,7 @@ _kac_coefficients = np.random.default_rng(0).standard_normal(51)
 
 
 def kac_polynomial(z):
-    # https://en.wikipedia.org/wiki/Kac_polynomial
+    # https://arxiv.org/abs/1807.11594
     return np.polynomial.polynomial.polyval(z, _kac_coefficients)
 
 
@@ -438,29 +536,163 @@ def mittag_leffler(z, alpha: float, num_terms: int = 300):
     return out
 
 
+# Functions from the calendars _Complex Beauties_ (E. Wegert et al., 2011-2024)
+# https://blogs.hrz.tu-freiberg.de/mathekalender/english/
+
+
+def iterate(f: Callable, num_steps: int) -> Callable:
+    def fun(z):
+        for _ in range(num_steps):
+            z = f(z)
+        return z
+
+    return fun
+
+
+def wilkinson(z):
+    # Wilkinson's polynomial p(z) = (z - 1) * ... * (z - 20) with the coefficient of
+    # z**19 perturbed by 2**-23, divided by p itself to keep the modulus moderate:
+    # zeros are the perturbed roots, poles the original ones
+    # https://en.wikipedia.org/wiki/Wilkinson%27s_polynomial
+    p = np.ones_like(z)
+    for k in range(1, 21):
+        p *= z - k
+    return 1 - 2.0**-23 * z**19 / p
+
+
+def adams_moulton_error(z):
+    # rho(z) / sigma(z) - log(z) for the 4-step Adams-Moulton method; the zero of order
+    # 6 at z = 1 reflects the order of the method
+    rho = z**4 - z**3
+    sigma = (251 * z**4 + 646 * z**3 - 264 * z**2 + 106 * z - 19) / 720
+    return rho / sigma - np.log(z)
+
+
+def chebyshev_interpolation_error(z):
+    # exp(-z**3) minus its polynomial interpolant at the zeros of T_6
+    c = np.polynomial.chebyshev.chebinterpolate(lambda x: np.exp(-(x**3)), 5)
+    return np.exp(-(z**3)) - np.polynomial.chebyshev.chebval(z, c)
+
+
+def runge_rational(z, n: int = 20):
+    # zeros and poles interlaced on the unit circle; approximates a constant inside
+    out = np.ones_like(z)
+    for k in range(1, n + 1):
+        a = np.exp(2j * np.pi * (k + 0.625) / n)
+        b = np.exp(2j * np.pi * k / n)
+        out *= (a - z) / (b - z)
+    return out
+
+
+def butterworth(z, n: int = 17, omega0: float = 3.0):
+    # https://en.wikipedia.org/wiki/Butterworth_filter
+    out = np.full_like(z, omega0**n)
+    for k in range(1, n + 1):
+        out /= z - 1j * omega0 * np.exp(1j * np.pi * (2 * k - 1) / (2 * n))
+    return out
+
+
+def rogers_ramanujan(z, n: int = 401):
+    # 1 + z / (1 + z**2 / (1 + z**3 / (1 + ...)))
+    # https://en.wikipedia.org/wiki/Rogers%E2%80%93Ramanujan_continued_fraction
+    t = np.ones_like(z)
+    for k in range(n, 0, -1):
+        t = 1 + z**k / t
+    return t
+
+
+def tanh_continued_fraction(z, n: int = 10):
+    # z / (1 + z**2 / (3 + z**2 / (5 + ...))), Lambert's continued fraction for tanh
+    z2 = z**2
+    t = np.full_like(z, 2 * n - 1)
+    for k in range(n - 2, -1, -1):
+        t = 2 * k + 1 + z2 / t
+    return z / t
+
+
+def kapteyn(z, n: int = 50, mean_anomaly: float = 0.1):
+    # sum(2 / k * J_k(k * z) * sin(k * M)) solves Kepler's equation E - z sin(E) = M
+    # https://en.wikipedia.org/wiki/Kapteyn_series
+    return sum(2 / k * jv(k, k * z) * np.sin(k * mean_anomaly) for k in range(1, n + 1))
+
+
+def _moebius_mu(n: int) -> np.ndarray:
+    mu = np.ones(n + 1, dtype=int)
+    is_prime = np.ones(n + 1, dtype=bool)
+    for p in range(2, n + 1):
+        if is_prime[p]:
+            is_prime[2 * p :: p] = False
+            mu[p::p] *= -1
+            mu[p * p :: p * p] = 0
+    return mu
+
+
+def riesz(z, n: int = 1000):
+    # z * sum(mu(k) / k**2 * exp(-z / k**2)); the Riemann hypothesis is equivalent to
+    # riesz(x) = O(x ** (1/4 + eps)) on the positive real axis
+    # https://en.wikipedia.org/wiki/Riesz_function
+    mu = _moebius_mu(n)
+    s = np.full_like(z, 6 / np.pi**2)
+    for k in range(1, n + 1):
+        if mu[k] != 0:
+            s += mu[k] / k**2 * np.expm1(-z / k**2)
+    return z * s
+
+
+def frostman(z, a: float = 0.727):
+    # Möbius transform of the singular inner function exp((-1 + i z) / (1 + i z)): an
+    # infinite Blaschke product whose zeros accumulate at z = i
+    w = np.exp((-1 + 1j * z) / (1 + 1j * z))
+    return (a - w) / (1 - a * w)
+
+
+def collatz(z):
+    # interpolates n -> n / 2 (n even), n -> 3n + 1 (n odd)
+    # https://en.wikipedia.org/wiki/Collatz_conjecture
+    return (2 + 7 * z - (2 + 5 * z) * np.cos(np.pi * z)) / 4
+
+
+def siegel(z, num_steps: int = 200):
+    # 200 iterations of z**2 + c * z with the golden mean rotation number, minus z
+    # https://en.wikipedia.org/wiki/Siegel_disc
+    c = np.exp(1j * np.pi * (np.sqrt(5) - 1))
+    z0 = z
+    for _ in range(num_steps):
+        z = z**2 + c * z
+        z[np.abs(z) > 1.0e10] = np.nan
+    return z - z0
+
+
+def newton_z5m1_error(z, num_steps: int = 5):
+    # error of 5 Newton steps for z**5 - 1 = 0 against the root 1; zero of order 32
+    for _ in range(num_steps):
+        z = z - (z**5 - 1) / (5 * z**4)
+    return z - 1
+
+
 if not only:
     # First function from the SIAM-100-digit challenge
     # <https://en.wikipedia.org/wiki/Hundred-dollar,_Hundred-digit_Challenge_problems>
-    n = 401
     cplot.plot(
         lambda z: np.cos(np.log(z) / z) / z,
-        (-1, 1, n),
-        (-1, 1, n),
+        (-1, 1),
+        (-1, 1),
         abs_step_factor=10.0,
     )
-    plt.savefig(plot_dir / "siam.png", transparent=True, bbox_inches="tight")
+    # fig.savefig: plt.savefig redraws (and thus re-evaluates f) after saving
+    plt.gcf().savefig(plot_dir / "siam.png", transparent=True, bbox_inches="tight")
     plt.clf()
 
     n = 400
     # only the absolute value: no colors
     cplot.plot(
         lambda z: np.sin(z**3) / z,
-        (-2, 2, n),
-        (-2, 2, n),
+        (-2, 2),
+        (-2, 2),
         saturation_adjustment=0.0,
-        add_colorbars=(True, False),
+        add_colorbars=True,
     )
-    plt.savefig(plot_dir / "sinz3z-abs.png", bbox_inches="tight")
+    plt.gcf().savefig(plot_dir / "sinz3z-abs.png", bbox_inches="tight")
     plt.clf()
 
     # only the argument (phase portrait): constant lightness
@@ -469,23 +701,25 @@ if not only:
         np.sin(p.Z**3) / p.Z, abs_scaling=lambda r: np.full_like(r, 0.5)
     )
     plt.imshow(rgb, extent=p.extent, origin="lower")
-    plt.xlabel("Re(z)")
-    plt.ylabel("Im(z)", rotation="horizontal", labelpad=10)
-    plt.savefig(plot_dir / "sinz3z-arg.png", bbox_inches="tight")
+    plt.xlabel("Re")
+    plt.ylabel("Im", rotation="horizontal", labelpad=10)
+    plt.gcf().savefig(plot_dir / "sinz3z-arg.png", bbox_inches="tight")
     plt.clf()
 
     cplot.plot(
         lambda z: np.sin(z**3) / z,
-        (-2, 2, n),
-        (-2, 2, n),
-        num_arg_steps=16,
+        (-2, 2),
+        (-2, 2),
+        num_arg_steps=8,
         abs_step_factor=2,
     )
-    plt.savefig(plot_dir / "sinz3z-steps.png", transparent=True, bbox_inches="tight")
+    plt.gcf().savefig(
+        plot_dir / "sinz3z-steps.png", transparent=True, bbox_inches="tight"
+    )
     plt.clf()
 
-    cplot.plot(lambda z: np.sin(z**3) / z, (-2, 2, n), (-2, 2, n))
-    plt.savefig(plot_dir / "sinz3z.png", transparent=True, bbox_inches="tight")
+    cplot.plot(lambda z: np.sin(z**3) / z, (-2, 2), (-2, 2))
+    plt.gcf().savefig(plot_dir / "sinz3z.png", transparent=True, bbox_inches="tight")
     plt.clf()
 
 
@@ -660,6 +894,19 @@ args = [
     ("airy-ai.png", lambda z: airy(z)[0], (-6, +6), (-6, +6)),
     ("airy-bi.png", lambda z: airy(z)[2], (-6, +6), (-6, +6)),
     ("airye-ai.png", lambda z: airye(z)[0], (-6, +6), (-6, +6)),
+    ("airy-ai-prime.png", lambda z: airy(z)[1], (-6, +6), (-6, +6)),
+    ("airy-bi-prime.png", lambda z: airy(z)[3], (-6, +6), (-6, +6)),
+    # Pe(x, y) with y on the horizontal and x on the vertical axis
+    ("pearcey.png", lambda z: pearcey(z.imag, z.real), (-10, +10), (-16, +4)),
+    #
+    ("wright-omega.png", wrightomega, (-6, +6), (-6, +6)),
+    ("bessel-clifford-0.png", lambda z: hyp0f1(1, z), (-30, +30), (-30, +30)),
+    (
+        "ellipj-sc-06.png",
+        lambda z: spx.ellipj(z, 0.6)[0] / spx.ellipj(z, 0.6)[1],
+        (-6, +6),
+        (-6, +6),
+    ),
     #
     (
         "tanh-sinh.png",
@@ -771,6 +1018,25 @@ args = [
         (-1.1, 1.1),
     ),
     ("modular-lambda.png", modular_lambda, (-2.0, +2.0), (1.0e-5, +2.0)),
+    # Petersson-weighted modular forms: F(tau) * Im(tau)^(k/2)
+    (
+        "petersson-g4.png",
+        petersson_weighted(eisenstein_g_q(2), 4),
+        (-1.5, +1.5),
+        (1.0e-5, +1.5),
+    ),
+    (
+        "petersson-g6.png",
+        petersson_weighted(eisenstein_g_q(3), 6),
+        (-1.5, +1.5),
+        (1.0e-5, +1.5),
+    ),
+    (
+        "petersson-discriminant.png",
+        inside_unit_disk(on_nome_disk(petersson_weighted(discriminant_q, 12))),
+        (-1.1, 1.1),
+        (-1.1, 1.1),
+    ),
     # dynamics
     ("newton-z3-1.png", newton_z3m1, (-2, +2), (-2, +2)),
     ("julia.png", julia, (-1.6, +1.6), (-1.6, +1.6)),
@@ -815,21 +1081,140 @@ args = [
     ("mittag-leffler-05.png", lambda z: wofz(-1j * z), (-4, +4), (-4, +4)),
     ("mittag-leffler-075.png", lambda z: mittag_leffler(z, 0.75), (-6, +6), (-6, +6)),
     ("mittag-leffler-15.png", lambda z: mittag_leffler(z, 1.5), (-12, +12), (-12, +12)),
+    #
+    # from the calendars _Complex Beauties_
+    ("cb-log-exp.png", lambda z: np.log(np.exp(z)), (-5, +5), (-5, +5)),
+    (
+        "cb-log-cos.png",
+        lambda z: np.log(np.cos(z**5 - z**-5)),
+        (-1.5, +1.5),
+        (-1.5, +1.5),
+    ),
+    ("cb-adams-moulton.png", adams_moulton_error, (-1, +3), (-2, +2)),
+    #
+    (
+        "cb-escher.png",
+        lambda z: z ** (1 - 1j * np.log(256) / (2 * np.pi)),
+        (-2, +2),
+        (-2, +2),
+    ),
+    (
+        "cb-exp-sin.png",
+        lambda z: np.exp(np.sin(z) + 1j * z),
+        (-2 * np.pi, 2 * np.pi),
+        (-np.pi, np.pi),
+    ),
+    ("cb-germain.png", lambda z: z**4 + 4**z, (-9, +17), (-13, +13)),
+    #
+    ("cb-frostman.png", frostman, (-0.4, +0.4), (0.6, 1.4)),
+    (
+        "cb-nevanlinna.png",
+        lambda z: np.exp(1j * np.pi / 3) + np.exp(1j * np.tan(z)),
+        (1.25, 1.85),
+        (-0.3, +0.3),
+    ),
+    (
+        "cb-phragmen-lindeloef.png",
+        lambda z: np.exp(np.exp(-1j * z)),
+        (-3 * np.pi / 4, 3 * np.pi / 4),
+        (2 - 3 * np.pi / 4, 2 + 3 * np.pi / 4),
+    ),
+    #
+    ("cb-crc16.png", lambda z: 1 + z**5 + z**12 + z**16, (-1.4, +1.4), (-1.4, +1.4)),
+    ("cb-wilkinson.png", wilkinson, (5, 23), (-9, +9)),
+    (
+        "cb-fejer.png",
+        lambda z: (np.sin(5 * z / 2) / np.sin(z / 2)) ** 2 / 5,
+        (-7, +7),
+        (-7, +7),
+    ),
+    #
+    (
+        "cb-hermite.png",
+        # normalized by sqrt(10!)
+        lambda z: (
+            np.exp(-(z**2) / 2)
+            * np.polynomial.hermite_e.hermeval(z, [0] * 10 + [1])
+            / np.sqrt(math.factorial(10))
+        ),
+        (-6, +6),
+        (-3, +3),
+    ),
+    (
+        "cb-laguerre.png",
+        lambda z: np.exp(-z / 2) * eval_laguerre(8, z),
+        (-10, +40),
+        (-25, +25),
+    ),
+    ("cb-chebyshev-interpolation.png", chebyshev_interpolation_error, (-3, 3), (-3, 3)),
+    #
+    ("cb-runge.png", runge_rational, (-1.5, +1.5), (-1.5, +1.5)),
+    ("cb-butterworth.png", butterworth, (-7, +7), (-7, +7)),
+    ("cb-tanh-8-arctanh.png", lambda z: np.tanh(8 * np.arctanh(z)), (-2, 2), (-2, 2)),
+    #
+    ("cb-bernoulli-egf.png", lambda z: z / np.expm1(z), (-15, +15), (-15, +15)),
+    (
+        "cb-bernoulli-trigamma.png",
+        _wrap(lambda z: fp.psi(1, 1 / z) / z),
+        (-2.0, +0.5),
+        (-1.25, +1.25),
+    ),
+    ("cb-liouville.png", lambda z: zeta(2 * z) / zeta(z), (-6, +6), (-1, +16)),
+    #
+    ("cb-rogers-ramanujan.png", rogers_ramanujan, (-1.5, +1.5), (-1.5, +1.5)),
+    ("cb-tanh-cf.png", tanh_continued_fraction, (-8, +8), (-1, +15)),
+    ("cb-kapteyn.png", kapteyn, (-1.5, +1.5), (-1.5, +1.5)),
+    #
+    ("cb-struve.png", _wrap(lambda z: fp.struveh(1, z)), (-15, +15), (-15, +15)),
+    ("cb-tricomi.png", _wrap(lambda z: fp.hyperu(2, 11, z)), (-5, +5), (-5, +5)),
+    (
+        "cb-meijer-g.png",
+        _wrap(lambda z: fp.meijerg([[5j], [0.5]], [[-5j], [-0.5]], z)),
+        (-2, +2),
+        (-2, +2),
+    ),
+    #
+    ("cb-airy-bi-log-deriv.png", lambda z: airy(z)[3] / airy(z)[2], (-8, 8), (-8, 8)),
+    (
+        "cb-barnes-g-product.png",
+        _wrap(lambda z: fp.barnesg(1 + z) * fp.barnesg(1 - z)),
+        (-4, +4),
+        (-4, +4),
+    ),
+    ("cb-riesz.png", riesz, (-120, +280), (-200, +200)),
+    #
+    ("cb-siegel.png", siegel, (-1.2, +1.9), (-1.2, +1.9)),
+    (
+        "cb-sierpinski.png",
+        iterate(lambda z: z**2 - 1 / (16 * z**2), 5),
+        (-1.5, +1.5),
+        (-1.5, +1.5),
+    ),
+    (
+        "cb-cantor-bouquet.png",
+        iterate(lambda z: (1 / np.e + 1 / 50) * np.exp(z), 22),
+        (-2, +8),
+        (-5, +5),
+    ),
+    #
+    (
+        "cb-sin-iteration.png",
+        iterate(lambda z: (1 + 0.2j) * np.sin(z), 20),
+        (-5, +5),
+        (-5, +5),
+    ),
+    ("cb-collatz.png", iterate(collatz, 4), (-0.5, +4.5), (-1, +1)),
+    ("cb-newton-z5-1.png", newton_z5m1_error, (-2, +2), (-2, +2)),
 ]
 
 
-def render(filename, fun, x, y, n=400):
-    m = int(n * (y[1] - y[0]) / (x[1] - x[0]))
+def render(filename, fun, x, y):
+    fig = plt.figure()
+    cplot.plot(fun, x, y, add_colorbars=False, add_axes_labels=False)
+    # f is evaluated at draw time; fig.savefig (unlike plt.savefig) draws only once
     with np.errstate(all="ignore"):
-        cplot.plot(
-            fun,
-            (x[0], x[1], n),
-            (y[0], y[1], m),
-            add_colorbars=False,
-            add_axes_labels=False,
-        )
-    plt.savefig(plot_dir / filename, transparent=True, bbox_inches="tight")
-    plt.close()
+        fig.savefig(plot_dir / filename, transparent=True, bbox_inches="tight")
+    plt.close(fig)
 
 
 def _render_job(k):

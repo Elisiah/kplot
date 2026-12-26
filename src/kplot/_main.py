@@ -5,8 +5,12 @@ from math import pi
 
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib import cm, colors
-from mpl_toolkits.axes_grid1 import make_axes_locatable
+from matplotlib.backend_bases import RendererBase
+from matplotlib.font_manager import FontProperties
+from matplotlib.image import AxesImage
+from matplotlib.textpath import TextPath
+from matplotlib.ticker import FuncFormatter, Locator
+from mpl_toolkits.axes_grid1 import axes_size, make_axes_locatable
 
 from ._knum import KNum
 from ._colors import get_srgb1, scale_abs_inv, scale_log_abs
@@ -119,17 +123,21 @@ def _add_colorbar_abs(cax, abs_step_factor: float = 0):
     cb0.set_ticklabels(["$0$", *labels, "$\\infty$"])
 
 
-def _power_label(base: float, k: int) -> str:
-    """base**k for k in {-1, 0, 1}, e.g., 1/2, 1, 2, or 10^{-10}, 1, 10^{10}."""
-    if k == 0:
-        return "$1$"
-    m = np.log10(base)
-    if m >= 2 and m.is_integer():
-        return f"$10^{{{int(m) * k}}}$"
-    return f"${base:g}$" if k > 0 else f"$\\frac{{1}}{{{base:g}}}$"
+def _tick_label_overhang(cax) -> float:
+    """How far (in inches) the y tick marks and labels of cax stick out of it."""
+    renderer = cax.figure.canvas.get_renderer()
+    widths = [
+        (t.get_tick_padding() + t.get_pad()) / 72
+        + label.get_window_extent(renderer).width / cax.figure.dpi
+        for t in cax.yaxis.get_major_ticks()
+        for label in (t.label1, t.label2)
+        if label.get_visible() and label.get_text()
+    ]
+    return max(widths, default=0.0)
 
 
-_Range = tuple[float, float, int]
+_FixedRange = tuple[float, float, int]
+_Range = tuple[float, float] | _FixedRange
 
 
 class Plotter:
@@ -148,8 +156,8 @@ class Plotter:
         *,
         num_arg_steps: int = 0,
         abs_step_factor: float = 0,
-        add_colorbars: bool | tuple[bool, bool] = True,
-        colorbar_pad: tuple[float, float] = (0.2, 0.5),
+        add_colorbars: bool = True,
+        colorbar_pad: float = 0.2,
         add_axes_labels: bool = True,
         saturation_adjustment: float = 1.28,
     ):
@@ -157,13 +165,14 @@ class Plotter:
 
         fz: Function values, same shape as self.Z (or broadcastable to it).
         num_arg_steps: Quantize the argument: number of hues per full turn, with edges at
-            arg = k * 2 * pi / num_arg_steps. 0 (default): no quantization.
+            arg = k * 2 * pi / num_arg_steps. 8 is a good choice. 0 (default): no
+            quantization.
         abs_step_factor: Quantize the absolute value: a new lightness step each time |f|
             grows by this factor, i.e., edges at |f| = abs_step_factor**k. 0 (default):
             no quantization.
-        add_colorbars: Add the abs and arg colorbars; a bool or a pair (abs, arg).
-        colorbar_pad: Padding of the abs and arg colorbars.
-        add_axes_labels: Label the axes Re(z) and Im(z).
+        add_colorbars: Add the colorbar (arg up, abs across).
+        colorbar_pad: Gap (in inches) between the plot and the colorbar.
+        add_axes_labels: Label the axes Re and Im.
         saturation_adjustment: Chroma of the colors; 0 gives a grey image.
         """
         return _plot(
@@ -186,6 +195,110 @@ def _evaluate(f: Callable[[np.ndarray], np.ndarray], Z: np.ndarray) -> np.ndarra
     return np.broadcast_to(fz, (Z.size,)).reshape(Z.shape)
 
 
+class _FunctionImage(AxesImage):
+    """Image of a function, rendered at draw time on exactly the output pixel grid.
+
+    matplotlib would otherwise resample a precomputed image to the size it gets on
+    the canvas, which blurs it and, since it interpolates gamma-encoded sRGB values,
+    also shifts the luminance of fine features. Here, the visible part of the
+    function's extent is snapped to whole device pixels and rendered at exactly that
+    resolution, so the resampling is the identity. This adapts to the figure size,
+    savefig(dpi=...), and zooming.
+    """
+
+    def __init__(self, ax, render: Callable, extent, **kwargs):
+        super().__init__(ax, origin="lower", interpolation="nearest", **kwargs)
+        self._render = render
+        self._render_key = None
+        # placeholder until the first draw (draw() skips images without data)
+        self.set_data(np.zeros((1, 1, 4)))
+        self.set_extent(extent)
+
+    def make_image(self, renderer, magnification=1.0, unsampled=False):
+        if getattr(renderer.draw_image, "__wrapped__", None) is RendererBase.draw_image:
+            # layout-only draw (e.g., for savefig(bbox_inches="tight")): matplotlib's
+            # RendererBase._draw_disabled() has replaced the draw methods by no-op
+            # wrappers; don't evaluate f for nothing
+            return None, 0, 0, None
+        x0, x1, y0, y1 = self.get_extent()
+        # visible part
+        (vx0, vx1), (vy0, vy1) = (
+            sorted(self.axes.get_xlim()),
+            sorted(self.axes.get_ylim()),
+        )
+        x0, x1, y0, y1 = max(x0, vx0), min(x1, vx1), max(y0, vy0), min(y1, vy1)
+        if x0 >= x1 or y0 >= y1:
+            return None, 0, 0, None
+        # snap to whole device pixels
+        trans = self.get_transform()
+        corners = trans.transform([(x0, y0), (x1, y1)]) * magnification
+        # inverted axes: render in increasing data coordinates, flip the result
+        flip_x, flip_y = corners[0] > corners[1]
+        (px0, py0), (px1, py1) = np.sort(corners, axis=0)
+        px0, py0 = np.floor(px0 + 1e-6), np.floor(py0 + 1e-6)
+        px1, py1 = np.ceil(px1 - 1e-6), np.ceil(py1 - 1e-6)
+        nx, ny = int(px1 - px0), int(py1 - py0)
+        if nx < 1 or ny < 1:
+            return None, 0, 0, None
+        (x0, y0), (x1, y1) = np.sort(
+            trans.inverted().transform(
+                np.array([(px0, py0), (px1, py1)]) / magnification
+            ),
+            axis=0,
+        )
+        key = (x0, x1, y0, y1, nx, ny)
+        if key != self._render_key:
+            self.set_data(self._render((x0, x1, nx), (y0, y1, ny)))
+            self._render_key = key
+        out = self.to_rgba(self._A, bytes=True, norm=False)
+        alpha = self._get_scalar_alpha()
+        if alpha != 1.0:
+            out = out.copy()  # to_rgba may return its input for uint8 data
+            out[..., 3] = (out[..., 3] * alpha).astype(np.uint8)
+        if flip_x:
+            out = out[:, ::-1]
+        if flip_y:
+            out = out[::-1]
+        # The renderer needs a contiguous array.
+        out = np.ascontiguousarray(out)
+        # The data is on the device pixel grid already. The renderer clips it to the
+        # Axes (see plot()). The unsampled path (for vector backends) is only taken
+        # with interpolation="none", never here.
+        return out, px0 / magnification, py0 / magnification, None
+
+
+def _check_supersampling(supersampling: int) -> None:
+    if supersampling != int(supersampling) or supersampling < 1:
+        raise ValueError(
+            f"supersampling must be a positive integer, got {supersampling}."
+        )
+
+
+def _check_extent(x_range, y_range) -> tuple[float, float, float, float]:
+    extent = (x_range[0], x_range[1], y_range[0], y_range[1])
+    if not (extent[0] < extent[1] and extent[2] < extent[3]):
+        raise ValueError(f"Expected min < max, got {x_range} and {y_range}.")
+    return extent
+
+
+def _image(
+    f, xspec, yspec, num_arg_steps, abs_step_factor, saturation_adjustment, k
+) -> np.ndarray:
+    """RGBA image of f on the pixel grid, bottom row (Im = ymin) first."""
+    Z = _get_z_grid_for_image(xspec, yspec)
+    return _render(
+        Z,
+        _evaluate(f, Z),
+        (xspec[1] - xspec[0]) / xspec[2],
+        (yspec[1] - yspec[0]) / yspec[2],
+        num_arg_steps,
+        abs_step_factor,
+        saturation_adjustment,
+        f=f,
+        supersampling=k,
+    )
+
+
 def plot(
     f: Callable[[np.ndarray], np.ndarray],
     radius: float,
@@ -197,6 +310,7 @@ def plot(
     colorbar_pad: tuple[float, float] = (0.2, 0.5),
     add_axes_rays: bool = True,
     saturation_adjustment: float = 1.28,
+    supersampling: int = 4,
 ):
     """Domain coloring plot of f: hue shows arg f, lightness shows |f|.
 
@@ -204,7 +318,8 @@ def plot(
     radius: Radius to evaluate around.
     steps (int, int): Number of steps radially and angularly.
     num_arg_steps: Quantize the argument: number of hues per full turn, with edges at
-        arg = k * 2 * pi / num_arg_steps. 0 (default): no quantization.
+        arg = k * 2 * pi / num_arg_steps. 8 is a good choice. 0 (default): no
+        quantization.
     abs_step_factor: Quantize the absolute value: a new lightness step each time |f|
         grows by this factor, i.e., edges at |f| = abs_step_factor**k. 0 (default):
         no quantization.
@@ -227,6 +342,50 @@ def plot(
     )
 
 
+def _render(
+    Z: np.ndarray,
+    fz: np.ndarray,
+    hx: float,
+    hy: float,
+    num_arg_steps: int,
+    abs_step_factor: float,
+    saturation_adjustment: float,
+    f: Callable[[np.ndarray], np.ndarray] | None = None,
+    supersampling: int = 1,
+) -> np.ndarray:
+    """RGBA image of the values fz on the pixel grid Z (pixel size hx x hy)."""
+    du, dv = _gradients(fz, num_arg_steps, abs_step_factor)
+    rgba = _rgba(fz, du, dv, num_arg_steps, abs_step_factor, saturation_adjustment)
+    if f is None or supersampling == 1:
+        return rgba
+    quantized = bool(num_arg_steps or abs_step_factor)
+    return _supersample(
+        f,
+        Z,
+        (hx, hy),
+        rgba,
+        _rgba(fz, None, None, 0, 0, saturation_adjustment) if quantized else rgba,
+        du,
+        dv,
+        supersampling,
+        num_arg_steps,
+        abs_step_factor,
+        saturation_adjustment,
+    )
+
+
+def _imshow(ax, rgba: np.ndarray, extent: tuple[float, float, float, float]) -> None:
+    """Show a precomputed (fixed-resolution) image, bottom row first."""
+    ax.imshow(
+        rgba,
+        extent=extent,
+        # Don't use "nearest" interpolation, it creates color blocking artifacts:
+        # <https://github.com/matplotlib/matplotlib/issues/21499>
+        origin="lower",
+        aspect="equal",
+    )
+
+
 def _plot(
     Z: np.ndarray,
     fz: np.ndarray,
@@ -239,12 +398,31 @@ def _plot(
     add_axes_rays: bool = True,
     saturation_adjustment: float = 1.28,
 ):
+    """Plot precomputed values fz on the grid Z (fixed resolution)."""
     assert Z.shape == fz.shape
     _check(num_arg_steps, abs_step_factor)
-
-    _plot_colors(
-        quantize(fz, num_arg_steps=num_arg_steps, abs_step_factor=abs_step_factor),
+    ny, nx = Z.shape
+    ax = plt.gca()
+    _imshow(
+        ax,
+        _render(
+            Z,
+            fz,
+            (extent[1] - extent[0]) / nx,
+            (extent[3] - extent[2]) / ny,
+            num_arg_steps,
+            abs_step_factor,
+            saturation_adjustment,
+        ),
         extent,
+    )
+    return _decorate(
+        ax,
+        num_arg_steps=num_arg_steps,
+        abs_step_factor=abs_step_factor,
+        add_colorbars=add_colorbars,
+        colorbar_pad=colorbar_pad,
+        add_axes_labels=add_axes_labels,
         saturation_adjustment=saturation_adjustment,
     )
 
