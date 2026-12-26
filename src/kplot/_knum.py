@@ -25,12 +25,12 @@ class KNum:
       return KNum(self._r * other, self._t)
     if type(other) == KNum:
       return KNum(self._r * other._r, self._t * other._t)
-    raise NotImplementedError("Multiplication for the given type is not implemented")
+    return NotImplemented
 
   def __pow__(self, other) -> Self:
     if type(other) == int or type(other) == float:
       return KNum(self._r ** other, self._t * other)
-    raise NotImplementedError("Multiplication for the given type is not implemented")
+    return NotImplemented
 
   def _angle_dif(self, other: Self) -> float:
     diff = self._t - other._t
@@ -52,7 +52,7 @@ class KNum:
       if self._r >= other._r:
         return KNum(self._r - other._r, self._t)
       return KNum(other._r - self._r, other._t)
-    raise NotImplementedError("Addition for the given type is not implemented")
+    return NotImplemented
 
   def __repr__(self) -> str:
     return f"Distance: {self._r}, Angle: {self._t}"
