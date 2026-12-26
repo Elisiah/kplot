@@ -12,10 +12,10 @@ which graphs the identity function.
 Hopefully the rest should be self-explanatory...
 
 ### TODOs
-- [] Add in string representations of KNums
-- [] Refactor to remove certain dead/broken code
-- [] Fix known bugs
-  - [] Angle for some reason goes clockwise instead of counterclockwise
-  - [] Quantization is just completely broken
-  - [] A lot of hacks are being used to hold this thing together
-  - [] Documentation is not updated
+- [ ] Add in string representations of KNums
+- [ ] Refactor to remove certain dead/broken code
+- [ ] Fix known bugs
+  - [ ] Angle for some reason goes clockwise instead of counterclockwise
+  - [ ] Quantization is just completely broken
+  - [ ] A lot of hacks are being used to hold this thing together
+  - [ ] Documentation is not updated
