@@ -26,5 +26,9 @@ def test_division_by_zero():
 
 
 def test_repr():
-    assert repr(KNum(2, pi / 2)) == "2*c(0.5)"
-    
+    assert repr(KNum(2, pi / 2)) == "2j"
+
+
+def test_add_number():
+    assert close(e + 1, 2 * e)
+    assert close(1 + e, 2 * e)
