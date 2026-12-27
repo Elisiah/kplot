@@ -20,6 +20,7 @@ class KNum:
 
     return self._r == other._r and self._t == other._t
 
+
   def __mul__(self, other) -> Self:
     if type(other) == int or type(other) == float:
       return KNum(self._r * other, self._t)
@@ -27,10 +28,25 @@ class KNum:
       return KNum(self._r * other._r, self._t + other._t)
     return NotImplemented
 
+
+  # mul assumes left, send flipped data classes here
+  def __rmul__(self, other) -> Self:
+    return self * other
+
+
+  def __truediv__(self, other) -> Self:
+    if type(other) == int or type(other) == float:
+      return KNum(self._r / other, self._t)
+    if type(other) == KNum:
+      return KNum(self._r / other._r, self._t - other._t)
+    return NotImplemented
+  
+
   def __pow__(self, other) -> Self:
     if type(other) == int or type(other) == float:
       return KNum(self._r ** other, self._t * other)
     return NotImplemented
+
 
   def _angle_dif(self, other: Self) -> float:
     diff = self._t - other._t
@@ -54,8 +70,9 @@ class KNum:
       return KNum(other._r - self._r, other._t)
     return NotImplemented
 
+
   def __repr__(self) -> str:
-    return f"Distance: {self._r}, Angle: {self._t}"
+    return f"{self._r:g}*c({self._t / pi:g})"
 
 
     
