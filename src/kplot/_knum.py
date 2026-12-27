@@ -1,8 +1,25 @@
-from math import pi, sin, cos, sqrt, atan2
+from math import pi, sin, cos, sqrt, atan2, isclose
 from typing import Self
 
 
 class KNum:
+
+  RAYS = {
+    0: "e",
+    1/3: "η",
+    1/2: "j",
+    2/3: "μ",
+    1: "q",
+    4/3: "qη",
+    3/2: "jq",
+    5/3: "qμ",
+    2: "p",
+    7/3: "pη",
+    5/2: "jp",
+    8/3: "pμ",
+    3: "e",  # handle rounding
+  }
+
   def __init__(self, r: float, t: float) -> Self:
     """
 
@@ -58,6 +75,8 @@ class KNum:
 
 
   def __add__(self, other) -> Self:
+    if type(other) == int or type(other) == float:  # handle unspecified values as e-ray
+      return self + KNum(other, 0)
     if type(other) == KNum:
       diff = self._angle_dif(other)
       if abs(diff) < pi:
@@ -71,8 +90,21 @@ class KNum:
     return NotImplemented
 
 
+  def __radd__(self, other) -> Self:
+    return self + other
+
+
   def __repr__(self) -> str:
-    return f"{self._r:g}*c({self._t / pi:g})"
+    if self._r == 0:
+      return "0"
+    t = self._t / pi
+    ray = f"c({t:g})"
+    for known, name in self.RAYS.items():
+      if isclose(t, known, abs_tol=1e-9):
+        ray = name
+    if isclose(self._r, 1):
+      return ray
+    return f"{self._r:g}{ray}"
 
 
     
